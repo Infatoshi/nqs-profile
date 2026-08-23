@@ -92,3 +92,5 @@ Discarded hyp jacsplit (prep + split G=8, 512 CTAs): C PASS. Parent 3-rep all 47
 Public GitHub: https://github.com/Infatoshi/nqs (renamed from nqs-profile). Tree is source + `golden/` bins (no HLO, venv, ncu, nsys, quantax, lrux).
 
 nsys 4096/16 on gpu1 (`GPU-39d157ef-e9a6-db47-4bf1-7b20e2859a34`), `nsys/n4096.nsys-rep`. Command: `--bench --nsamples 4096 --sweep 16 --iters 3 --warmup 2`. Capture includes 2 warmup + 3 timed. Under nsys RESULT mean_iter=1588 ms (unprofiled 1581). Kernel share: k_eloc 48.5% avg 769.0 ms ×5, k_jac 39.9% avg 633.2 ms ×5, k_propose_accept 8.1% avg 8.074 ms ×80 (16/iter → 129 ms), cutlass SIMT sgemm 3.0% avg 47.8 ms ×5, rest 0.5%. Per-iter GPU ≈ 769+633+129+48 = 1579 ms.
+
+Discarded hop-ratio Eloc (cached x/U/skew-F + rank-34 `F'=F+XYᵀ−YXᵀ` + `coop_slogpf56`). gpu1 `GPU-39d157ef-e9a6-db47-4bf1-7b20e2859a34`, driver 610.43.02, SM 2842/3090 MHz after, P0. `--check` PASS (Eloc mean|d|=0.003164 max|d|=0.124 max_rel=3.75e-5; hops 16582/16582). 5-rep 64/16 all 48 ms. 4096/16 mean_iter=1805 ms. Vs 44 / 1581. Δ=−4 ms < MDD. Extra smem 46.7 KB → 2 CTA/SM. Each legal hop still runs net + slogpf56. Reverted `cuda/nqs.cu` to the 44 ms kernel.
