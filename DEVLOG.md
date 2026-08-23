@@ -94,3 +94,20 @@ Public GitHub: https://github.com/Infatoshi/nqs (renamed from nqs-profile). Tree
 nsys 4096/16 on gpu1 (`GPU-39d157ef-e9a6-db47-4bf1-7b20e2859a34`), `nsys/n4096.nsys-rep`. Command: `--bench --nsamples 4096 --sweep 16 --iters 3 --warmup 2`. Capture includes 2 warmup + 3 timed. Under nsys RESULT mean_iter=1588 ms (unprofiled 1581). Kernel share: k_eloc 48.5% avg 769.0 ms ×5, k_jac 39.9% avg 633.2 ms ×5, k_propose_accept 8.1% avg 8.074 ms ×80 (16/iter → 129 ms), cutlass SIMT sgemm 3.0% avg 47.8 ms ×5, rest 0.5%. Per-iter GPU ≈ 769+633+129+48 = 1579 ms.
 
 Discarded hop-ratio Eloc (cached x/U/skew-F + rank-34 `F'=F+XYᵀ−YXᵀ` + `coop_slogpf56`). gpu1 `GPU-39d157ef-e9a6-db47-4bf1-7b20e2859a34`, driver 610.43.02, SM 2842/3090 MHz after, P0. `--check` PASS (Eloc mean|d|=0.003164 max|d|=0.124 max_rel=3.75e-5; hops 16582/16582). 5-rep 64/16 all 48 ms. 4096/16 mean_iter=1805 ms. Vs 44 / 1581. Δ=−4 ms < MDD. Extra smem 46.7 KB → 2 CTA/SM. Each legal hop still runs net + slogpf56. Reverted `cuda/nqs.cu` to the 44 ms kernel.
+
+## 2026-08-23 wrap-up
+
+Pre-publication review (3 Opus agents: cold-clone repro, code review, docs) found the bench invalid. `k_init_filled` seeded all 28+28 fermions on sites 0-27: 28 doublons, frozen chains (E/N 3.4980 = 28U/64), ~100 legal hops vs ~259 on thermalized configs. k_eloc is linear in legal hops, so the 1581 ms / 1.84x row was fake. Review projected ~2800 ms; measured 2801.
+
+Fixes, all on gpu1 (`GPU-39d157ef`), driver 610.43.02, P0, cold-clone tree:
+- Bench seeds from `golden/spins.bin` tiled to nsamples. `k_init_filled` deleted.
+- J0 bug: `axpy_update` stepped the packed j0 leaf in `d_params` but kernels read pairing from `d_J`, never updated. Added `k_scatter_j0` after every update.
+- Check hardening: `read_bin_expect` size asserts on all goldens (truncated/empty files previously gave vacuous PASS); hops comparison now gated into `ok` and FAIL on missing files (was print-only).
+- Makefile: dropped x86_64-only include/lib paths and dead `-fopenmp`.
+- Deleted dead pre-coop kernels (conv3_*, slogpf56, apply_block, net_forward/backward, psi_from_cfg, unused Engine fields). 1711 -> 1537 lines.
+
+`--check` PASS (6 gates incl hops 16582/16582). Honest 4096/16: 2795/2805/2802 mean 2801 ms vs JAX 2911.6 ms = 1.04x. 64/16: 64 ms (was 44 on frozen seed). nsys: k_eloc 1992 ms 70.8%, k_jac 632 ms 22.5%, propose 129 ms 4.6%, sgemm 53 ms 1.9%; profiled 2816 ms. E/N 2.33, chains melt.
+
+Known open items, documented not fixed: k_propose_accept and k_propose_replay are near-duplicate bodies (only replay path is golden-checked); JAX get_step solver is eig-based vs CUDA Cholesky (same step to 7.3e-5, solver work differs); repro agent notes `--check | tail` swallows the exit code. Repro also confirmed a stranger can build+run the CUDA path verbatim; JAX baseline needs the uv install line now in README.
+
+Cold-clone at anvil:~/dev/nqs-cold has the final tree; anvil:~/dev/nqs-profile is the dev dir (not git). Worktrees nqs-hyp-* on anvil are stale.

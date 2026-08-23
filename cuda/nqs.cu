@@ -30,9 +30,7 @@ struct Engine {
   int nn_rows = 0;
   std::vector<Leaf> leaves;
   float *d_params = nullptr;
-  float *d_U0 = nullptr;
   float *d_J = nullptr;
-  float *d_W = nullptr;
   int8_t *d_spins = nullptr;
   float *d_sign = nullptr;
   float *d_logabs = nullptr;
@@ -58,6 +56,15 @@ static std::vector<char> read_bin(const std::string &path) {
   in.seekg(0);
   std::vector<char> b(n);
   in.read(b.data(), (std::streamsize)n);
+  return b;
+}
+
+static std::vector<char> read_bin_expect(const std::string &path, size_t bytes) {
+  auto b = read_bin(path);
+  if (b.size() != bytes) {
+    fprintf(stderr, "%s: size %zu != expected %zu\n", path.c_str(), b.size(), bytes);
+    exit(1);
+  }
   return b;
 }
 
@@ -90,62 +97,6 @@ __device__ __forceinline__ float gelu_prime(float x) {
   return 0.5f * (1.f + th) + 0.5f * x * sech2 * du;
 }
 
-__device__ void conv3_circular(const float *in, const float *w, const float *bias,
-                               float *out) {
-  // in/out: CH * NSITES, w: (O,I,3,3) row-major
-  for (int o = 0; o < CH; ++o) {
-    for (int y = 0; y < GRID_L; ++y) {
-      for (int x = 0; x < GRID_L; ++x) {
-        float acc = bias ? bias[o] : 0.f;
-        for (int i = 0; i < CH; ++i) {
-          for (int ky = 0; ky < 3; ++ky) {
-            int iy = y + ky - 1;
-            if (iy < 0) iy += GRID_L;
-            if (iy >= GRID_L) iy -= GRID_L;
-            for (int kx = 0; kx < 3; ++kx) {
-              int ix = x + kx - 1;
-              if (ix < 0) ix += GRID_L;
-              if (ix >= GRID_L) ix -= GRID_L;
-              float wv = w[(((o * CH + i) * 3 + ky) * 3) + kx];
-              acc += wv * in[i * NSITES + iy * GRID_L + ix];
-            }
-          }
-        }
-        out[o * NSITES + y * GRID_L + x] = acc;
-      }
-    }
-  }
-}
-
-__device__ void conv3_backward(const float *in, const float *w, const float *d_out,
-                               float *d_in, float *d_w, float *d_b) {
-  for (int i = 0; i < CH * NSITES; ++i) d_in[i] = 0.f;
-  for (int o = 0; o < CH; ++o) {
-    if (d_b) d_b[o] = 0.f;
-    for (int y = 0; y < GRID_L; ++y) {
-      for (int x = 0; x < GRID_L; ++x) {
-        float go = d_out[o * NSITES + y * GRID_L + x];
-        if (d_b) d_b[o] += go;
-        for (int i = 0; i < CH; ++i) {
-          for (int ky = 0; ky < 3; ++ky) {
-            int iy = y + ky - 1;
-            if (iy < 0) iy += GRID_L;
-            if (iy >= GRID_L) iy -= GRID_L;
-            for (int kx = 0; kx < 3; ++kx) {
-              int ix = x + kx - 1;
-              if (ix < 0) ix += GRID_L;
-              if (ix >= GRID_L) ix -= GRID_L;
-              int wi = (((o * CH + i) * 3 + ky) * 3) + kx;
-              d_w[wi] += go * in[i * NSITES + iy * GRID_L + ix];
-              d_in[i * NSITES + iy * GRID_L + ix] += go * w[wi];
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
 __device__ void embed_cfg(const int8_t *s, const float *Et, float *out) {
   for (int site = 0; site < NSITES; ++site) {
     int idx = 0;
@@ -169,69 +120,6 @@ __device__ int fermi_sign_hop(const int8_t *s, int a, int b) {
   for (int m = lo + 1; m < hi; ++m)
     if (s[m] > 0) ++cnt;
   return (cnt & 1) ? -1 : 1;
-}
-
-__device__ void slogpf56(float *A, float *sign_out, float *log_out) {
-  // Householder slogpf, in-place on 56x56 row-major. Matches lrux householder.
-  const int n = NE;
-  for (int i = 0; i < n; ++i)
-    for (int j = i + 1; j < n; ++j) {
-      float v = 0.5f * (A[i * n + j] - A[j * n + i]);
-      A[i * n + j] = v;
-      A[j * n + i] = -v;
-    }
-  float sign = 1.f;
-  float logabs = 0.f;
-  float v[NE];
-  for (int col = 0; col < n - 2; ++col) {
-    int pivot = col + 1;
-    float x0 = A[pivot * n + col]; // A[pivot, col] wait column col of A: A[row, col]
-    // lrux uses A[:, i] as column i, householder(A[:, i], i+1)
-    x0 = A[(col + 1) * n + col];
-    // build vector x = column col, zero entries 0..pivot
-    float sigma = 0.f;
-    for (int r = 0; r < n; ++r) {
-      float xr = A[r * n + col];
-      if (r <= pivot) xr = 0.f;
-      v[r] = xr;
-      sigma += xr * xr;
-    }
-    // x0 is original A[pivot, col]
-    x0 = A[pivot * n + col];
-    float norm = sqrtf(x0 * x0 + sigma);
-    float phase = (x0 == 0.f) ? 1.f : copysignf(1.f, x0);
-    float alpha = -phase * norm;
-    v[pivot] = x0 - alpha;
-    float vdot = 0.f;
-    for (int r = 0; r < n; ++r) vdot += v[r] * v[r];
-    float tau = 2.f;
-    if (sigma == 0.f) {
-      for (int r = 0; r < n; ++r) v[r] = 0.f;
-      tau = 0.f;
-      alpha = x0;
-    } else {
-      float inv = rsqrtf(vdot);
-      for (int r = 0; r < n; ++r) v[r] *= inv;
-    }
-    float w[NE];
-    for (int r = 0; r < n; ++r) {
-      float acc = 0.f;
-      for (int c = 0; c < n; ++c) acc += A[r * n + c] * v[c];
-      w[r] = tau * acc;
-    }
-    for (int r = 0; r < n; ++r)
-      for (int c = 0; c < n; ++c)
-        A[r * n + c] += v[r] * w[c] - w[r] * v[c];
-    float new_val = (1.f - tau) * ((col % 2 == 0) ? -alpha : 1.f);
-    sign *= copysignf(1.f, new_val);
-    logabs += logf(fabsf(new_val) + 1e-30f);
-    if (new_val == 0.f) sign = 0.f;
-  }
-  float last = A[(n - 2) * n + (n - 1)];
-  sign *= copysignf(1.f, last);
-  logabs += logf(fabsf(last) + 1e-30f);
-  *sign_out = sign;
-  *log_out = logabs;
 }
 
 // Householder slogpf with all 128 threads on the n² matvec and rank-2 update.
@@ -321,25 +209,6 @@ struct ConvPtrs {
   const float *b2[NBLOCKS];
 };
 
-__device__ void apply_block(int b, const ConvPtrs &C, float *x) {
-  float scale = rsqrtf((float)(b + 1));
-  float g1[CH * NSITES];
-  float c1[CH * NSITES];
-  float g2[CH * NSITES];
-  float c2[CH * NSITES];
-  for (int i = 0; i < CH * NSITES; ++i) g1[i] = gelu_approx(x[i] * scale);
-  conv3_circular(g1, C.w1[b], C.b1[b], c1);
-  for (int i = 0; i < CH * NSITES; ++i) g2[i] = gelu_approx(c1[i]);
-  conv3_circular(g2, C.w2[b], C.b2[b], c2);
-  for (int i = 0; i < CH * NSITES; ++i) x[i] = x[i] + c2[i];
-}
-
-__device__ void net_forward(const int8_t *s, const float *Et, const ConvPtrs &C,
-                            float *x /*CH*NSITES workspace, becomes last act*/) {
-  embed_cfg(s, Et, x);
-  for (int b = 0; b < NBLOCKS; ++b) apply_block(b, C, x);
-}
-
 struct JacOff {
   int et;
   int w1[NBLOCKS], b1[NBLOCKS], w2[NBLOCKS], b2[NBLOCKS];
@@ -364,77 +233,6 @@ static void min_sr(Engine &e, cublasHandle_t blas, cusolverDnHandle_t solv, SrWo
 static float center_O_ebar(Engine &e, cublasHandle_t blas, SrWork &w);
 static void alloc_sr(SrWork &w, int N, int P, cusolverDnHandle_t solv);
 static void free_sr(SrWork &w);
-
-__device__ void net_backward(const int8_t *s, const float *Et, const ConvPtrs &C,
-                             const JacOff &off, float *d_x, float *row) {
-  for (int b = NBLOCKS - 1; b >= 0; --b) {
-    float x[CH * NSITES];
-    embed_cfg(s, Et, x);
-    for (int bb = 0; bb < b; ++bb) apply_block(bb, C, x);
-    float scale = rsqrtf((float)(b + 1));
-    float g1[CH * NSITES], c1[CH * NSITES], g2[CH * NSITES];
-    for (int i = 0; i < CH * NSITES; ++i) g1[i] = gelu_approx(x[i] * scale);
-    conv3_circular(g1, C.w1[b], C.b1[b], c1);
-    for (int i = 0; i < CH * NSITES; ++i) g2[i] = gelu_approx(c1[i]);
-    float d_c2[CH * NSITES], d_g2[CH * NSITES], d_c1[CH * NSITES], d_g1[CH * NSITES];
-    for (int i = 0; i < CH * NSITES; ++i) d_c2[i] = d_x[i];
-    float *db2 = off.b2[b] >= 0 ? row + off.b2[b] : nullptr;
-    conv3_backward(g2, C.w2[b], d_c2, d_g2, row + off.w2[b], db2);
-    for (int i = 0; i < CH * NSITES; ++i) d_c1[i] = d_g2[i] * gelu_prime(c1[i]);
-    float *db1 = off.b1[b] >= 0 ? row + off.b1[b] : nullptr;
-    conv3_backward(g1, C.w1[b], d_c1, d_g1, row + off.w1[b], db1);
-    for (int i = 0; i < CH * NSITES; ++i)
-      d_x[i] = d_x[i] + d_g1[i] * gelu_prime(x[i] * scale) * scale;
-  }
-  for (int site = 0; site < NSITES; ++site) {
-    int idx = 0;
-    if (s[site] > 0) idx |= 1;
-    if (s[site + NSITES] > 0) idx |= 2;
-    for (int c = 0; c < CH; ++c)
-      row[off.et + c * 4 + idx] += d_x[c * NSITES + site];
-  }
-}
-
-__device__ void psi_from_cfg(const int8_t *s, const float *Et, const ConvPtrs &C,
-                             const float *U0, const float *J, const float *W,
-                             float *sign, float *logabs) {
-  float act[CH * NSITES];
-  net_forward(s, Et, C, act);
-  // reshape (CH,L,L) -> (D_BF, NMODES) row-major: first dim D_BF, second NMODES
-  // flatten is C-order of (CH,L,L) which is 2048 = 16*128
-  float xmat[D_BF * NMODES];
-  for (int i = 0; i < D_BF * NMODES; ++i) xmat[i] = act[i];
-  int idx[NE];
-  occupied_idx(s, idx);
-  float U[NE * NMODES];
-  for (int p = 0; p < NE; ++p) {
-    int m = idx[p];
-    for (int k = 0; k < NMODES; ++k) {
-      float acc = U0[m * NMODES + k];
-      for (int d = 0; d < D_BF; ++d) {
-        // x.T[idx]: xmat is (D_BF, NMODES), x.T is (NMODES, D_BF), row m is xmat[d, m]
-        acc += xmat[d * NMODES + m] * W[k * D_BF + d]; // W is (NMODES, D_BF)
-      }
-      U[p * NMODES + k] = acc;
-    }
-  }
-  float UJ[NE * NMODES];
-  for (int p = 0; p < NE; ++p)
-    for (int k = 0; k < NMODES; ++k) {
-      float acc = 0.f;
-      for (int q = 0; q < NMODES; ++q) acc += U[p * NMODES + q] * J[q * NMODES + k];
-      UJ[p * NMODES + k] = acc;
-    }
-  float F[NE * NE];
-  for (int p = 0; p < NE; ++p)
-    for (int r = 0; r < NE; ++r) {
-      float acc = 0.f;
-      for (int k = 0; k < NMODES; ++k) acc += UJ[p * NMODES + k] * U[r * NMODES + k];
-      F[p * NE + r] = acc;
-    }
-  slogpf56(F, sign, logabs);
-  // fermion_inverse_sign is +1 for Ne=56
-}
 
 static constexpr int kPsiThreads = 128;
 static constexpr int kPsiSmem = 101376; // jac: x,tmp,U,UJ,F,Finv live together
@@ -725,13 +523,22 @@ struct ProposeRec {
   float u0, u1, u2, logabs0, logabs1, sign1;
 };
 
-__global__ void k_init_filled(int ns, int8_t *spins) {
-  int s = blockIdx.x;
-  if (s >= ns) return;
-  int8_t *cfg = spins + s * NMODES;
-  for (int i = 0; i < NMODES; ++i) cfg[i] = -1;
-  for (int i = 0; i < NUP; ++i) cfg[i] = 1;
-  for (int i = 0; i < NDN; ++i) cfg[NSITES + i] = 1;
+// Scatter the packed strict-upper J0 leaf of d_params into the full
+// antisymmetric pairing matrix d_J. Must run after every parameter update:
+// the kernels read the pairing matrix from d_J, not from d_params.
+__global__ void k_scatter_j0(const float *packed, int sz, float *J) {
+  int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= sz) return;
+  int rem = t, i = 0, rowlen = NMODES - 1;
+  while (i < NMODES - 1 && rem >= rowlen) {
+    rem -= rowlen;
+    ++i;
+    --rowlen;
+  }
+  int j = i + 1 + rem;
+  float v = packed[t];
+  J[i * NMODES + j] = v;
+  J[j * NMODES + i] = -v;
 }
 
 __global__ void __launch_bounds__(128, 3)
@@ -955,22 +762,28 @@ static void load_engine(Engine &e, const std::string &dir) {
   Leaf lf{};
   while (lt >> lf.name >> lf.off >> lf.size >> lf.d0 >> lf.d1 >> lf.d2 >> lf.d3)
     e.leaves.push_back(lf);
+  int tot = 0;
+  for (auto &l : e.leaves) tot = std::max(tot, l.off + l.size);
+  if (tot != e.nparams) die("params.bin size disagrees with layout.txt");
 
-  auto Jf = read_bin(dir + "/J0_full.bin");
+  auto Jf = read_bin_expect(dir + "/J0_full.bin", (size_t)NMODES * NMODES * sizeof(float));
   CUDA_CHECK(cudaMalloc(&e.d_J, Jf.size()));
   CUDA_CHECK(cudaMemcpy(e.d_J, Jf.data(), Jf.size(), cudaMemcpyHostToDevice));
 
   auto hij = read_bin(dir + "/hops_ij.bin");
   auto ht = read_bin(dir + "/hops_t.bin");
   e.nhops = (int)(ht.size() / sizeof(float));
+  if (hij.size() != 2 * ht.size() || e.nhops <= 0)
+    die("hops_ij.bin / hops_t.bin sizes disagree");
   CUDA_CHECK(cudaMalloc(&e.d_hops_ij, hij.size()));
   CUDA_CHECK(cudaMalloc(&e.d_hops_t, ht.size()));
   CUDA_CHECK(cudaMemcpy(e.d_hops_ij, hij.data(), hij.size(), cudaMemcpyHostToDevice));
   CUDA_CHECK(cudaMemcpy(e.d_hops_t, ht.data(), ht.size(), cudaMemcpyHostToDevice));
 
-  auto nn = read_bin(dir + "/hop_neighbors.bin");
+  auto nn = read_bin_expect(dir + "/hop_neighbors.bin",
+                            (size_t)NMODES * NQS_MAX_NN * sizeof(int));
   e.max_nn = NQS_MAX_NN;
-  e.nn_rows = e.max_nn > 0 ? (int)(nn.size() / sizeof(int) / e.max_nn) : 0;
+  e.nn_rows = NMODES;
   CUDA_CHECK(cudaMalloc(&e.d_nn, nn.size()));
   CUDA_CHECK(cudaMemcpy(e.d_nn, nn.data(), nn.size(), cudaMemcpyHostToDevice));
 }
@@ -1007,8 +820,8 @@ struct HopRecHost {
 };
 
 static int run_check(Engine &e, const std::string &dir) {
-  auto spins = read_bin(dir + "/spins.bin");
   int ns = NQS_NS_GOLD;
+  auto spins = read_bin_expect(dir + "/spins.bin", (size_t)ns * NMODES);
   e.nsamples = ns;
   alloc_runtime(e);
   CUDA_CHECK(cudaMemcpy(e.d_spins, spins.data(), spins.size(), cudaMemcpyHostToDevice));
@@ -1017,8 +830,8 @@ static int run_check(Engine &e, const std::string &dir) {
   std::vector<float> la(ns), sg(ns);
   CUDA_CHECK(cudaMemcpy(la.data(), e.d_logabs, ns * sizeof(float), cudaMemcpyDeviceToHost));
   CUDA_CHECK(cudaMemcpy(sg.data(), e.d_sign, ns * sizeof(float), cudaMemcpyDeviceToHost));
-  auto gla_b = read_bin(dir + "/psi_logabs.bin");
-  auto gsg_b = read_bin(dir + "/psi_sign.bin");
+  auto gla_b = read_bin_expect(dir + "/psi_logabs.bin", (size_t)ns * sizeof(float));
+  auto gsg_b = read_bin_expect(dir + "/psi_sign.bin", (size_t)ns * sizeof(float));
   const float *gla = reinterpret_cast<const float *>(gla_b.data());
   const float *gsg = reinterpret_cast<const float *>(gsg_b.data());
   double max_d = 0, mean_d = 0, max_rel = 0;
@@ -1060,7 +873,7 @@ static int run_check(Engine &e, const std::string &dir) {
   CUDA_CHECK(cudaDeviceSynchronize());
   std::vector<float> el(ns);
   CUDA_CHECK(cudaMemcpy(el.data(), e.d_eloc, ns * sizeof(float), cudaMemcpyDeviceToHost));
-  auto gel_b = read_bin(dir + "/eloc.bin");
+  auto gel_b = read_bin_expect(dir + "/eloc.bin", (size_t)ns * sizeof(float));
   const float *gel = reinterpret_cast<const float *>(gel_b.data());
   double me = 0, mg = 0, md = 0, mean_ed = 0, gel_absmax = 0;
   int el_fin = 0, worst_i = -1;
@@ -1089,7 +902,10 @@ static int run_check(Engine &e, const std::string &dir) {
          me / ns, mg / ns, mean_ed, md, eloc_rel, gel_absmax, worst_i, el_fin, ns,
          eloc_ok ? "PASS" : "FAIL");
 
-  if (file_exists(dir + "/eloc_hops.bin") && file_exists(dir + "/eloc_hops_count.bin")) {
+  int hops_ok = 0;
+  if (!file_exists(dir + "/eloc_hops.bin") || !file_exists(dir + "/eloc_hops_count.bin")) {
+    printf("check hops: FAIL missing eloc_hops.bin / eloc_hops_count.bin\n");
+  } else {
     auto hb = read_bin(dir + "/eloc_hops.bin");
     auto cb = read_bin(dir + "/eloc_hops_count.bin");
     int nrec = (int)(hb.size() / sizeof(HopRecHost));
@@ -1151,12 +967,14 @@ static int run_check(Engine &e, const std::string &dir) {
       }
       off += gc;
     }
+    hops_ok = (nmatch == nrec) && (nmiss == 0) && (n_me_bad == 0) &&
+              (max_c / std::max(1.0, max_abs_c) < 5e-4);
     printf("check hops: nrec=%d match=%d miss=%d fsgn_mismatch=%d max|d_contrib|=%.4g "
            "max|d_contrib|_rel=%.4g max|d_ratio|=%.4g worst s=%d from=%d to=%d "
-           "jax_contrib=%.4g cuda_n=%d jax_n0=%d\n",
+           "jax_contrib=%.4g cuda_n=%d jax_n0=%d %s\n",
            nrec, nmatch, nmiss, n_me_bad, max_c, max_c / std::max(1.0, max_abs_c), max_r,
-           worst_s, worst_f, worst_t, worst_c, hn[0], gcount[0]);
-    (void)nrec;
+           worst_s, worst_f, worst_t, worst_c, hn[0], gcount[0],
+           hops_ok ? "PASS" : "FAIL");
   }
 
   int propose_ok = 0;
@@ -1253,10 +1071,9 @@ static int run_check(Engine &e, const std::string &dir) {
   CUDA_CHECK(cudaDeviceSynchronize());
   std::vector<float> row0(32);
   CUDA_CHECK(cudaMemcpy(row0.data(), e.d_O, 32 * sizeof(float), cudaMemcpyDeviceToHost));
-  auto jpb = read_bin(dir + "/jac_probe.bin");
+  auto jpb = read_bin_expect(dir + "/jac_probe.bin", 32 * sizeof(float));
   const float *jp = reinterpret_cast<const float *>(jpb.data());
-  int nj = (int)(jpb.size() / sizeof(float));
-  nj = std::min(nj, 32);
+  int nj = 32;
   double jmax = 0, jmean = 0;
   int jfin = 0;
   for (int i = 0; i < nj; ++i) {
@@ -1284,10 +1101,9 @@ static int run_check(Engine &e, const std::string &dir) {
   CUDA_CHECK(cudaDeviceSynchronize());
   std::vector<float> step(P);
   CUDA_CHECK(cudaMemcpy(step.data(), e.d_step, P * sizeof(float), cudaMemcpyDeviceToHost));
-  auto gsb = read_bin(dir + "/sr_step.bin");
+  auto gsb = read_bin_expect(dir + "/sr_step.bin", (size_t)P * sizeof(float));
   const float *gs = reinterpret_cast<const float *>(gsb.data());
-  int nstep = (int)(gsb.size() / sizeof(float));
-  nstep = std::min(nstep, P);
+  int nstep = P;
   double smax = 0, smean = 0, srms = 0, grms = 0;
   int sfin = 0;
   for (int i = 0; i < nstep; ++i) {
@@ -1316,7 +1132,7 @@ static int run_check(Engine &e, const std::string &dir) {
   cudaFree(d_hc);
   cudaFree(d_hn);
 
-  int ok = psi_ok && eloc_ok && jac_ok && sr_ok && propose_ok;
+  int ok = psi_ok && eloc_ok && hops_ok && jac_ok && sr_ok && propose_ok;
   printf("check %s\n", ok ? "PASS" : "FAIL");
   return ok ? 0 : 2;
 }
@@ -1622,9 +1438,17 @@ static void axpy_update(Engine &e, cublasHandle_t blas, float lr) {
   CUBLAS_CHECK(cublasSaxpy(blas, e.nparams, &nlr, e.d_step, 1, e.d_params, 1));
 }
 
-static int run_bench(Engine &e, int warmup, int iters, float lr) {
+static int run_bench(Engine &e, const std::string &dir, int warmup, int iters, float lr) {
   alloc_runtime(e);
-  k_init_filled<<<e.nsamples, 1>>>(e.nsamples, e.d_spins);
+  // Seed every chain from the committed thermalized Quantax samples (tiled to
+  // nsamples). A cold unphysical start (e.g. all doublons packed) freezes the
+  // chains and cuts the legal-hop count in k_eloc by ~2.6x, which fakes speed.
+  auto seed = read_bin_expect(dir + "/spins.bin", (size_t)NQS_NS_GOLD * NMODES);
+  std::vector<int8_t> host((size_t)e.nsamples * NMODES);
+  for (int s = 0; s < e.nsamples; ++s)
+    std::memcpy(host.data() + (size_t)s * NMODES,
+                seed.data() + (size_t)(s % NQS_NS_GOLD) * NMODES, NMODES);
+  CUDA_CHECK(cudaMemcpy(e.d_spins, host.data(), host.size(), cudaMemcpyHostToDevice));
   k_init_rng<<<e.nsamples, 1>>>(e.d_rng, e.nsamples, 1234ull);
   ConvPtrs C = make_conv(e);
   const float *Et = leaf_ptr(e, "embed.Et");
@@ -1653,6 +1477,8 @@ static int run_bench(Engine &e, int warmup, int iters, float lr) {
     float emean = center_O_ebar(e, blas, sw);
     min_sr(e, blas, solv, sw);
     axpy_update(e, blas, lr);
+    k_scatter_j0<<<(joff.sz_j0 + 255) / 256, 256>>>(e.d_params + joff.j0, joff.sz_j0,
+                                                    e.d_J);
     return emean;
   };
 
@@ -1707,5 +1533,5 @@ int main(int argc, char **argv) {
   printf("loaded nparams=%d nhops=%d max_nn=%d nn_rows=%d nsamples=%d\n", e.nparams,
          e.nhops, e.max_nn, e.nn_rows, e.nsamples);
   if (check) return run_check(e, golden);
-  return run_bench(e, warmup, iters, lr);
+  return run_bench(e, golden, warmup, iters, lr);
 }

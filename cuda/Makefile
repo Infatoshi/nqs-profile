@@ -1,10 +1,10 @@
 CUDA_HOME := /usr/local/cuda-13.2
 NVCC := $(CUDA_HOME)/bin/nvcc
 ARCH ?= sm_120
-INC := -I$(CUDA_HOME)/targets/x86_64-linux/include -I. -I../golden
-LIB := -L$(CUDA_HOME)/targets/x86_64-linux/lib -lcublas -lcusolver -lcurand
+INC := -I. -I../golden
+LIB := -lcublas -lcusolver -lcurand
 
-CXXFLAGS := -O3 -std=c++17 -arch=$(ARCH) -lineinfo -Xcompiler -fopenmp
+CXXFLAGS := -O3 -std=c++17 -arch=$(ARCH) -lineinfo
 
 .PHONY: all clean
 
