@@ -21,6 +21,17 @@ iters (JAX: 5 process reps).
 CUDA propose recomputes full ψ each hop. JAX sweep is LRU. Bench energies
 are not a physics match (`k_init_filled` Mott vs JAX `thermal=0`).
 
+CUDA kernel share at this 4096/16 shape (`nsys/n4096`, gpu1, 5 captured
+iters). Per-iter averages:
+
+| kernel | per iter | share |
+|---|---|---|
+| `k_eloc` | 769 ms | 48.5% |
+| `k_jac` | 633 ms | 39.9% |
+| `k_propose_accept` | 129 ms | 8.1% |
+| MinSR GEMM | 48 ms | 3.0% |
+| rest | <5 ms | 0.5% |
+
 CUDA optimize scoreboard is separate: 64 samples, 16 sweep, 44 ms. Not
 this table.
 
