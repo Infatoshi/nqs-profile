@@ -3,12 +3,26 @@
 CUDA VMC engine for a Pfaffian-backflow NQS on 8×8 t-t′ Hubbard
 (U=8, t=1, t′=−0.2, 28+28 fermions). Family of arXiv:2511.07566.
 
-The timed loop is C/CUDA. JAX/Quantax dumps goldens and is a later
-baseline. Do not mix the 64-sample CUDA scoreboard with the 4096-sample
-JAX row.
+The timed loop is C/CUDA. JAX/Quantax dumps goldens and is the 4096-sample
+baseline below. Canonical box is anvil (`sm_120`, CUDA 13.2). Docs: SPEC.md,
+AGENTS.md, CONTRACT.md.
 
-Canonical box is anvil (`sm_120`, CUDA 13.2). Docs: SPEC.md, AGENTS.md,
-CONTRACT.md.
+## JAX vs CUDA
+
+4096 samples, 16 sweep steps, float32, anvil gpu1. Matmul `highest`,
+`NVIDIA_TF32_OVERRIDE=0`. Compile is warmup, not RESULT. Mean of 3 timed
+iters (JAX: 5 process reps).
+
+| engine | mean_iter | sweep | rest |
+|---|---|---|---|
+| CUDA `nqs_vmc` | 1581 ms | full-ψ propose in the iter | Eloc + jac + MinSR |
+| JAX Quantax 0.3.0 | 2912 ms | 83 ms (LRU) | get_step 2825 ms, update 3 ms |
+
+CUDA propose recomputes full ψ each hop. JAX sweep is LRU. Bench energies
+are not a physics match (`k_init_filled` Mott vs JAX `thermal=0`).
+
+CUDA optimize scoreboard is separate: 64 samples, 16 sweep, 44 ms. Not
+this table.
 
 ## Build (CUDA 13.2, sm_120)
 
@@ -32,9 +46,6 @@ CUDA_VISIBLE_DEVICES=1 ./nqs_vmc --golden ../golden --check
 CUDA_VISIBLE_DEVICES=1 ./nqs_vmc --golden ../golden --bench \
   --nsamples 64 --sweep 16 --iters 3 --warmup 2
 ```
-
-Best M so far: 44 ms mean_iter. Separate 4096/16 CUDA row: 1581 ms.
-JAX 4096/16 `highest` / TF32=0: 2912 ms.
 
 ## JAX baseline (not in the timed CUDA loop)
 
