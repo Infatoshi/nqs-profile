@@ -1,0 +1,8 @@
+propose.bin: packed records, 48 bytes each, little-endian
+int32 sample, step, from, to, accept, pad
+float32 u0, u1, u2, logabs0, logabs1, sign1
+Independent one-step from spins.bin. u* in (2^-24, 1].
+from = occupied[int(u0*Ne)%Ne]; slot=int(u1*max_nn)%max_nn
+to = hop_ni(from, slot): NMODES-row table is nn[from,slot]; NSITES-row table maps same-spin sector.
+psi on hopped cfg is full PfBackflow (not LRU).
+accept = u2 < exp(min(0, 2*(logabs1-logabs0)))

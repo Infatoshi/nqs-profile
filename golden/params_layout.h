@@ -1,0 +1,10 @@
+#pragma once
+#define NQS_NPARAMS 100640
+#define NQS_MAX_NN 4
+#define NQS_NHOPS 256
+#define NQS_NS_GOLD 64
+#define NQS_HOPREC_BYTES 36
+#define NQS_HOPREC_N 16582
+#define NQS_NN_ROWS 128
+#define NQS_PROPOSE_N 512
+#define NQS_PROPOSE_BYTES 48

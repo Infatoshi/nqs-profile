@@ -1,0 +1,11 @@
+eloc_hops.bin: packed records, 36 bytes each, little-endian
+int32 sample, from, to, pad
+float32 H_conn, fsgn, psi_sign, psi_logabs, contrib
+H_conn = Quantax <s'|H|s> after quspin fermion signs
+fsgn = JW count of occupied modes strictly between from and to
+psi_* = full PfBackflow forward on hopped config (not LRU)
+contrib = H_conn * sign_h * sign_0 * exp(logabs_h - logabs_0)
+eloc_hops_count.bin: int32[ns_gold] valid hops per sample
+eloc_diag.bin: on-site U term
+eloc.bin: eloc_diag + sum contrib (full-psi ratios, LogArray-stable)
+eloc_oloc.bin: Quantax H.Oloc with state_internal (LRU path)
