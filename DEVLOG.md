@@ -89,4 +89,4 @@ Kept hyp smem (3 CTA/SM fwd): `kFwdSmem` 45416 → 24936. Net scratch 3×2048; F
 
 Discarded hyp jacsplit (prep + split G=8, 512 CTAs): C PASS. Parent 3-rep all 47 ms. Δ=0.8 < MDD. ncu: k_jac_prep 9.95 ms still 64 CTAs / 0.34 waves; k_jac_split 10.83 ms, 2.72 waves, still 1 CTA/SM. Net backward stayed one group per sample. Not merged.
 
-Public GitHub: https://github.com/Infatoshi/nqs-profile. Tree is source + `golden/` bins (no HLO, venv, ncu, nsys, quantax, lrux).
+Public GitHub: https://github.com/Infatoshi/nqs (renamed from nqs-profile). Tree is source + `golden/` bins (no HLO, venv, ncu, nsys, quantax, lrux).

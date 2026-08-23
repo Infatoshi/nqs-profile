@@ -1,4 +1,4 @@
-# NQS CUDA VMC
+# nqs CUDA VMC
 
 Replace the Quantax/JAX VMC iteration with a compiled CUDA engine so kernel work does not wait on XLA recompile.
 

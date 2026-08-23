@@ -1,4 +1,4 @@
-# nqs-profile
+# nqs
 
 CUDA VMC engine for a Pfaffian-backflow NQS on 8×8 t-t′ Hubbard
 (U=8, t=1, t′=−0.2, 28+28 fermions). Family of arXiv:2511.07566.

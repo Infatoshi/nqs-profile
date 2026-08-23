@@ -1,6 +1,6 @@
 Home: Anvil-primary — canonical at `anvil:/home/infatoshi/dev/nqs-profile`. Build and run there (`ssh anvil`). The Mac copy is control plane only.
 
-# nqs-profile
+# nqs
 
 CUDA VMC engine for Pfaffian-backflow NQS on 8x8 t-t' Hubbard. JAX/Quantax is a golden dump only. The timed loop is C/CUDA, NVCC `sm_120`, no Python.
 
